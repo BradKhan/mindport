@@ -55,16 +55,20 @@ def build_pack(path: Path, kind: str, indexes: list[int], personal: bool):
             entry = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, identifier)),
                      "source": redact(item["source"], personal), "role": item["role"],
                      "text": text, "origin_index": i,
-                     "provider": item.get("provider", kind),
+                     "provider": redact(str(item.get("provider", kind)), personal),
                      "source_id": redact(str(item.get("source_id", path.name)), personal),
                      "message_id": redact(str(item.get("message_id", i)), personal)}
             if "timestamp" in item:
-                entry["timestamp"] = item["timestamp"]
+                timestamp = item["timestamp"]
+                # Dates must not carry a credential disguised as provenance.
+                entry["timestamp"] = redact(timestamp, personal) if isinstance(timestamp, str) else timestamp
             chosen.append(entry)
-    return {"schema": "mindport.context-pack.v1",
+    pack = {"schema": "mindport.context-pack.v1",
             "privacy": {"local_only": True, "personal_redaction": personal,
                         "secret_redaction": "best_effort", "explicit_selection": True},
             "items": chosen}
+    validate(pack)
+    return pack
 
 
 def save(path: Path, pack: dict):
@@ -80,23 +84,8 @@ def save(path: Path, pack: dict):
 
 
 def validate(pack: dict):
-    if not isinstance(pack, dict) or pack.get("schema") != "mindport.context-pack.v1":
-        raise ValueError("Not a Mindport v1 context pack")
-    items = pack.get("items")
-    if not isinstance(items, list):
-        raise ValueError("Invalid items collection")
-    seen = set()
-    for item in items:
-        if not isinstance(item, dict) or any(not isinstance(item.get(k), str) for k in ("id", "source", "role", "text")):
-            raise ValueError("Invalid item")
-        if item["id"] in seen:
-            raise ValueError("Duplicate item id")
-        seen.add(item["id"])
-        if any(key in item and not isinstance(item[key], str) for key in ("provider", "source_id", "message_id")):
-            raise ValueError("Invalid item provenance")
-        if "timestamp" in item and not isinstance(item["timestamp"], (str, int, float)):
-            raise ValueError("Invalid timestamp")
-    return items
+    from mindport_interop import validate_pack
+    return validate_pack(pack)
 
 
 def main(argv=None):
