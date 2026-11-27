@@ -58,7 +58,7 @@ def chatgpt(data):
             if role not in ("user", "assistant"):
                 continue
             body = msg.get("content")
-            if not isinstance(body, dict):
+            if not isinstance(body, dict) or body.get("content_type") not in (None, "text", "multimodal_text"):
                 continue
             text = _text_parts(body.get("parts"))
             if not text:
@@ -94,7 +94,7 @@ def claude(data):
                      if isinstance(block, dict) and block.get("type") == "text"
                      and isinstance(block.get("text"), str)] if isinstance(blocks, list) else []
             text = "\n".join(typed).strip()
-            if not text:
+            if not text and not isinstance(blocks, list):
                 plain = msg.get("text")
                 text = plain.strip() if isinstance(plain, str) else ""
                 if "This block is not supported on your current device yet" in text:
@@ -173,7 +173,7 @@ def load(path: Path, kind: str):
             kind = "jsonl"
         else:
             data = json.loads(raw)
-            if isinstance(data, dict) and data.get("schema") == "mindport.context-pack.v1":
+            if isinstance(data, dict) and "schema" in data:
                 return mindport_interop.import_pack(data)
             if isinstance(data, dict) and any(
                 isinstance(data.get(key), list)
