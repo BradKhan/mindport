@@ -165,7 +165,8 @@ class InteropTests(unittest.TestCase):
                     {**root, "privacy": {"local_only": "yes"}},
                     {**root, "items": [{**row, "scope": "owner"}]},
                     {**root, "items": [{**row, "origin_index": 0}]},
-                    {**root, "items": [{**row, "timestamp": float("inf")}]}):
+                    {**root, "items": [{**row, "timestamp": float("inf")}]},
+                    {**root, "items": [{**row, "timestamp": 1e20}]}):
             with self.assertRaises(ValueError):
                 import_pack(bad)
             with self.assertRaises(ValueError):

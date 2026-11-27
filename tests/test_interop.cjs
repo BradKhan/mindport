@@ -95,7 +95,8 @@ test("governance fields cannot be silently discarded in text interchange", () =>
   const root = {schema:"mindport.context-pack.v1",items:[item]};
   for (const bad of [{...root,recipient:"owner"}, {...root,privacy:{local_only:"yes"}},
       {...root,items:[{...item,scope:"owner"}]}, {...root,items:[{...item,origin_index:0}]},
-      {...root,items:[{...item,timestamp:Infinity}]}]) {
+      {...root,items:[{...item,timestamp:Infinity}]},
+      {...root,items:[{...item,timestamp:1e20}]}]) {
     assert.throws(()=>Core.mindportPack(bad));
     assert.throws(()=>Core.toJSONL(bad));
   }

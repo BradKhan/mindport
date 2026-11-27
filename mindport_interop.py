@@ -129,12 +129,13 @@ def validate_text_record(item, *, pack=False):
     if "timestamp" in item:
         value = item["timestamp"]
         if (type(value) not in (str, int, float)
-            or (type(value) is float and not math.isfinite(value))
+            or (type(value) is float and (not math.isfinite(value) or (value.is_integer() and abs(value) > 9007199254740991)))
             or (type(value) is int and abs(value) > 9007199254740991)):
             raise ValueError("Invalid text record timestamp")
     if pack and "origin_index" in item:
         index = item["origin_index"]
-        if type(index) is not int or not 1 <= index <= 9007199254740991:
+        if (type(index) not in (int, float) or not 1 <= index <= 9007199254740991
+            or (type(index) is float and not index.is_integer())):
             raise ValueError("Invalid pack origin_index")
     return item
 

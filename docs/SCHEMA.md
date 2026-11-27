@@ -33,7 +33,7 @@ Mindport's smallest interoperable object is a file containing **explicitly selec
 
 ## Provenance
 
-`provider` identifies the adapter used to parse the input, not proof of authenticity. `source_id` and `message_id` preserve identifiers from the source where available; generated fallback identifiers are not authoritative. `timestamp` is carried as published, string or number, without inventing missing dates. `origin_index` is the one-based position in the inspected source list, not a universal conversation order.
+`provider` identifies the adapter used to parse the input, not proof of authenticity. `source_id` and `message_id` preserve identifiers from the source where available; generated fallback identifiers are not authoritative. `timestamp` is carried as published, string or number, without inventing missing dates. Non-finite numeric timestamps and integral numeric timestamps beyond the safe JavaScript integer range are rejected; use strings for exact higher-precision source timestamps. `origin_index` is the one-based position in the inspected source list, not a universal conversation order.
 
 Imported conversations may contain branches or missing parts. File formats change. Unsupported attachments, thinking blocks, tool traffic, and multimedia are not silently synthesized into conversation text.
 
