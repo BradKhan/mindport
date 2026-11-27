@@ -10,6 +10,7 @@ import argparse
 import base64
 import datetime as dt
 import json
+import hashlib
 import os
 import re
 import sys
@@ -26,6 +27,9 @@ ENTRYPOINTS = (
 )
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 API = "https://api.github.com"
+MAX_RESPONSE = 10 * 1024 * 1024
+MAX_MANIFEST = 64 * 1024
+GIT_SHA = re.compile(r"^[a-f0-9]{40}$")
 
 
 class BridgeError(ValueError):
@@ -33,7 +37,8 @@ class BridgeError(ValueError):
 
 
 def valid_repo(value: str) -> str:
-    if not isinstance(value, str) or not REPO_RE.fullmatch(value):
+    if (not isinstance(value, str) or not REPO_RE.fullmatch(value)
+            or any(part in (".", "..") for part in value.split("/"))):
         raise BridgeError("repository must be owner/name")
     return value
 
@@ -44,7 +49,8 @@ def valid_path(value: str) -> str:
     parts = value.split("/")
     if value.startswith("/") or any(p in ("", ".", "..") for p in parts):
         raise BridgeError("unsafe or ambiguous relative path")
-    if parts[0] in (".git", ".env", "secrets", "private"):
+    if any(part.casefold() in (".git", ".env", ".ssh", ".aws", "secrets", "private")
+           or part.casefold().startswith(".env.") for part in parts):
         raise BridgeError("restricted path")
     return value
 
@@ -64,9 +70,14 @@ def default_manifest(repository: str, entrypoints: list[str]) -> dict:
 def validate_manifest(manifest: object, root: Path | None = None) -> dict:
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise BridgeError("unsupported manifest schema")
+    allowed = {"schema", "repository", "entrypoints", "context_owner", "publication", "sharing", "note"}
+    if set(manifest) - allowed:
+        raise BridgeError("unknown manifest fields")
+    if "note" in manifest and (not isinstance(manifest["note"], str) or len(manifest["note"]) > 256):
+        raise BridgeError("invalid manifest note")
     valid_repo(manifest.get("repository"))
     entries = manifest.get("entrypoints")
-    if not isinstance(entries, list) or not entries or any(not isinstance(x, str) for x in entries):
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 64 or any(not isinstance(x, str) or len(x) > 500 for x in entries):
         raise BridgeError("entrypoints must be a nonempty list")
     if len(entries) != len(set(entries)):
         raise BridgeError("duplicate entrypoint")
@@ -75,11 +86,12 @@ def validate_manifest(manifest: object, root: Path | None = None) -> dict:
     if manifest.get("context_owner") != "repository":
         raise BridgeError("repository must retain ownership of its local context")
     publication = manifest.get("publication")
-    if not isinstance(publication, dict) or publication.get("mode") != "reviewed-pr":
+    if not isinstance(publication, dict) or set(publication) != {"mode", "target"} or publication.get("mode") != "reviewed-pr":
         raise BridgeError("only reviewed-pr publication is supported")
     valid_path(publication.get("target", ""))
     sharing = manifest.get("sharing")
-    if not isinstance(sharing, dict) or sharing.get("mode") != "references-only" or sharing.get("export_paths") != []:
+    if (not isinstance(sharing, dict) or set(sharing) != {"mode", "export_paths"}
+            or sharing.get("mode") != "references-only" or sharing.get("export_paths") != []):
         raise BridgeError("v0 allows references-only sharing; no automatic content export")
     if root is not None:
         root = root.resolve(strict=True)
@@ -94,11 +106,18 @@ def validate_manifest(manifest: object, root: Path | None = None) -> dict:
     return manifest
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward a bearer credential through an HTTP redirect."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise BridgeError("GitHub API redirect refused")
+
+
 class GitHubReadOnly:
     def __init__(self, token: str):
         if not token:
             raise BridgeError("GITHUB_TOKEN or GH_TOKEN required for private repository discovery")
         self.token = token
+        self.opener = urllib.request.build_opener(NoRedirect())
 
     def get(self, endpoint: str) -> object:
         # No user-supplied URLs. Every request stays on the GitHub REST API origin.
@@ -114,8 +133,14 @@ class GitHubReadOnly:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=20) as response:
-                return json.load(response)
+            with self.opener.open(req, timeout=20) as response:
+                raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise BridgeError("GitHub response exceeds limit")
+            try:
+                return json.loads(raw)
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise BridgeError("invalid GitHub response JSON") from exc
         except urllib.error.HTTPError as exc:
             # Never report request headers or the credential.
             raise BridgeError(f"GitHub REST returned HTTP {exc.code} for {endpoint.split('?')[0]}") from None
@@ -148,20 +173,36 @@ class GitHubReadOnly:
         tree_sha = data.get("sha")
         if not isinstance(tree_sha, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", tree_sha):
             raise BridgeError("Git tree lacks a valid source SHA")
-        return {"paths": sorted({t["path"] for t in data["tree"] if t.get("type") == "blob"}),
-                "tree_sha": tree_sha}
+        ordinary = {t["path"]: t.get("sha") for t in data["tree"]
+                    if isinstance(t, dict) and isinstance(t.get("path"), str)
+                    and t.get("type") == "blob" and t.get("mode") in ("100644", "100755")}
+        return {"paths": sorted(ordinary), "tree_sha": tree_sha,
+                "manifest_sha": ordinary.get(".context-hub.json")}
 
-    def manifest(self, full_name: str, branch: str) -> dict:
-        route = urllib.parse.quote(branch, safe="")
-        data = self.get(f"/repos/{full_name}/contents/.context-hub.json?ref={route}")
-        if not isinstance(data, dict) or data.get("encoding") != "base64":
-            raise BridgeError("invalid remote manifest")
+    def manifest(self, full_name: str, blob_sha: str) -> dict:
+        valid_repo(full_name)
+        if not isinstance(blob_sha, str) or not GIT_SHA.fullmatch(blob_sha):
+            raise BridgeError("manifest blob SHA missing")
+        data = self.get(f"/repos/{full_name}/git/blobs/{blob_sha}")
+        if (not isinstance(data, dict) or data.get("encoding") != "base64"
+                or data.get("sha") != blob_sha):
+            raise BridgeError("invalid remote manifest blob")
         try:
-            content = base64.b64decode(data["content"], validate=False)
+            encoded = data["content"]
+            if not isinstance(encoded, str) or len(encoded) > MAX_MANIFEST * 2:
+                raise BridgeError("manifest exceeds size limit")
+            content = base64.b64decode("".join(encoded.split()), validate=True)
+            if len(content) > MAX_MANIFEST:
+                raise BridgeError("manifest exceeds size limit")
+            actual = hashlib.sha1(b"blob " + str(len(content)).encode("ascii") + b"\0" + content).hexdigest()
+            if actual != blob_sha:
+                raise BridgeError("manifest blob digest mismatch")
             manifest = json.loads(content.decode("utf-8"))
         except (ValueError, TypeError, UnicodeDecodeError, KeyError) as exc:
             raise BridgeError("invalid remote manifest content") from exc
-        return validate_manifest(manifest)
+        result = validate_manifest(manifest)
+        # Free-form notes are untrusted content, not repository discovery metadata.
+        return {key: value for key, value in result.items() if key != "note"}
 
 
 def summarize(repo: dict, root: list[str] | None = None, manifest: dict | None = None,
@@ -193,12 +234,17 @@ def summarize(repo: dict, root: list[str] | None = None, manifest: dict | None =
     }
 
 
-def scan_online(client: GitHubReadOnly, orgs: list[str], inspect_roots: bool = True) -> list[dict]:
+def scan_online(client: GitHubReadOnly, orgs: list[str], inspect_roots: bool = True,
+                owners: tuple[str, ...] = ()) -> list[dict]:
     repos = client.pages("/user/repos?affiliation=owner")
     for org in sorted(set(orgs)):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", org):
             raise BridgeError("invalid organization")
         repos += client.pages(f"/orgs/{org}/repos?type=all")
+    for owner in sorted(set(owners)):
+        if not re.fullmatch(r"[A-Za-z0-9-]+", owner):
+            raise BridgeError("invalid public account name")
+        repos += client.pages(f"/users/{owner}/repos?type=owner")
     seen = {}
     for repo in repos:
         if not isinstance(repo, dict):
@@ -216,15 +262,17 @@ def scan_online(client: GitHubReadOnly, orgs: list[str], inspect_roots: bool = T
         if inspect_roots:
             try:
                 tree = client.root(repo["full_name"], repo.get("default_branch"))
-                # Test fakes and older implementations can still return paths only.
-                root = tree["paths"] if isinstance(tree, dict) else tree
-                tree_sha = tree.get("tree_sha") if isinstance(tree, dict) else None
+                root = tree["paths"]
+                tree_sha = tree["tree_sha"]
                 if ".context-hub.json" in root:
-                    manifest = client.manifest(repo["full_name"], repo["default_branch"])
+                    manifest = client.manifest(repo["full_name"], tree.get("manifest_sha"))
                     if manifest["repository"].casefold() != repo["full_name"].casefold():
                         raise BridgeError("manifest repository mismatch")
+                    if any(path not in root for path in manifest["entrypoints"]):
+                        raise BridgeError("manifest entrypoint missing or unsafe at scanned tree")
             except BridgeError as exc:
                 error = str(exc)
+                manifest = None
         item = summarize(repo, root, manifest, tree_sha=tree_sha)
         item["inspection_error"] = error
         if error:
@@ -259,6 +307,8 @@ def main() -> int:
     group.add_argument("--snapshot", type=Path)
     group.add_argument("--github", action="store_true")
     scan.add_argument("--org", action="append", default=[])
+    scan.add_argument("--owner", action="append", default=[],
+                      help="Discover public repositories of a GitHub user account")
     scan.add_argument("--no-root-inspection", action="store_true")
     args = parser.parse_args()
     try:
@@ -285,7 +335,7 @@ def main() -> int:
             if args.github:
                 token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
                 result = scan_online(GitHubReadOnly(token or ""), args.org,
-                                     not args.no_root_inspection)
+                                     not args.no_root_inspection, tuple(args.owner))
                 source = "github-authenticated-read"
             else:
                 result = scan_snapshot(args.snapshot)
