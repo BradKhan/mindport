@@ -227,7 +227,7 @@
         provider: redact(e.provider, personal),
         source_id: redact(e.source_id, personal),
         message_id: redact(e.message_id, personal),
-        ...(e.timestamp === undefined ? {} : { timestamp: typeof e.timestamp === "string" ? redact(e.timestamp, personal) : e.timestamp })
+        ...(e.timestamp === undefined ? {} : { timestamp: typeof e.timestamp === "string" ? redact(e.timestamp, false) : e.timestamp })
       };
     });
     return {
