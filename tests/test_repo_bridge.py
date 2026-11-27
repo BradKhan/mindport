@@ -83,13 +83,17 @@ class DiscoveryTests(unittest.TestCase):
             def get(self, path):
                 self.calls.append(path)
                 return {"sha": "a" * 40, "truncated": False, "tree": [
-                    {"path": "AGENTS.md", "type": "blob"},
-                    {"path": "context/routes.json", "type": "blob"},
+                    {"path": "AGENTS.md", "type": "blob", "mode": "100644"},
+                    {"path": "private.md", "type": "blob", "mode": "120000"},
+                    {"path": "context/routes.json", "type": "blob", "mode": "100644"},
+                    {"path": ".context-hub.json", "type": "blob", "mode": "100644", "sha": "b" * 40},
                 ]}
         remote = FakeRemote()
         snapshot = remote.root("BradKhan/open-ASS", "main")
         self.assertIn("?recursive=1", remote.calls[0])
         self.assertIn("context/routes.json", snapshot["paths"])
+        self.assertNotIn("private.md", snapshot["paths"])
+        self.assertEqual(snapshot["manifest_sha"], "b" * 40)
         self.assertEqual(snapshot["tree_sha"], "a" * 40)
         class Truncated(FakeRemote):
             def get(self, path):
@@ -98,6 +102,42 @@ class DiscoveryTests(unittest.TestCase):
                 return result
         with self.assertRaises(BridgeError):
             Truncated().root("BradKhan/open-ASS", "main")
+
+    def test_bearer_redirect_refused_before_follow(self):
+        from tools.repo_bridge import NoRedirect
+        with self.assertRaisesRegex(BridgeError, "redirect refused"):
+            NoRedirect().redirect_request(None, None, 302, "", {}, "https://other.invalid/")
+
+    def test_manifest_is_pinned_verified_and_free_form_note_is_not_exported(self):
+        import base64
+        import hashlib
+        from tools.repo_bridge import GitHubReadOnly
+        raw = json.dumps(default_manifest("example/demo", ["AGENTS.md"])).encode()
+        sha = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        class FakeRemote(GitHubReadOnly):
+            def __init__(self):
+                self.calls = []
+            def get(self, path):
+                self.calls.append(path)
+                return {"encoding": "base64", "sha": sha,
+                        "content": base64.b64encode(raw).decode()}
+        remote = FakeRemote()
+        result = remote.manifest("example/demo", sha)
+        self.assertEqual(remote.calls, ["/repos/example/demo/git/blobs/" + sha])
+        self.assertNotIn("note", result)
+        with self.assertRaises(BridgeError):
+            remote.manifest("example/demo", "f" * 40)
+
+    def test_manifest_rejects_unrecognized_fields_and_nested_private_paths(self):
+        m = default_manifest("example/demo", ["AGENTS.md"])
+        m["credential"] = "not permitted"
+        with self.assertRaises(BridgeError):
+            validate_manifest(m)
+        with self.assertRaises(BridgeError):
+            valid_path("docs/.env.local")
+        from tools.repo_bridge import valid_repo
+        with self.assertRaises(BridgeError):
+            valid_repo("../demo")
 
     def test_online_discovery_deduplicates_and_preserves_error(self):
         class Fake:
@@ -109,8 +149,10 @@ class DiscoveryTests(unittest.TestCase):
             def root(self, name, branch):
                 if name.startswith("cyberagencyorg"):
                     raise BridgeError("GitHub REST returned HTTP 403 for root")
-                return ["AGENTS.md", ".context-hub.json"]
-            def manifest(self, name, branch):
+                return {"paths": ["AGENTS.md", ".context-hub.json"], "tree_sha": "a" * 40,
+                        "manifest_sha": "b" * 40}
+            def manifest(self, name, blob_sha):
+                assert blob_sha == "b" * 40
                 return default_manifest(name, ["AGENTS.md"])
         records = scan_online(Fake(), ["cyberagencyorg"])
         self.assertEqual(len(records), 2)
