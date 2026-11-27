@@ -33,10 +33,12 @@ python3 tools/repo_bridge.py scan --snapshot /path/to/repositories.snapshot.json
 Discover from authenticated GitHub REST on a machine that already has an appropriate read token. No GitHub Actions required:
 
 ```bash
-GITHUB_TOKEN=... python3 tools/repo_bridge.py scan --github --org cyberagencyorg > scan.json
+GITHUB_TOKEN=... python3 tools/repo_bridge.py scan --github --org example-org > scan.json
 ```
 
-The command uses the token **only in GitHub API request headers**. Do not paste a token in a transcript or commit it. Token should have the smallest available read permissions. The CLI reads the authenticated user's owned repos and the specified org's accessible repos, pages results, then reads only the root tree. It fetches `.context-hub.json` only if present. Output contains metadata and entrypoint paths, never document contents or credentials.
+The command uses the token **only in GitHub API request headers**. Do not paste a token in a transcript or commit it. Token should have the smallest available read permissions. The CLI reads the authenticated user's owned repos and the specified org's accessible repos, pages results, then inspects the recursive Git tree. A manifest is read by its immutable Git blob SHA and its bytes are verified against that SHA. Only regular Git blob modes are eligible as entrypoints. Redirects are refused before forwarding authorization; API response and manifest sizes are bounded. Output contains metadata and entrypoint paths, never document contents or credentials.
+
+Use `--owner example-user` for additional public user-owned repositories, not for private cross-account access. Private discovery requires the appropriate separately authenticated principal and scope. The tree SHA identifies the inspected tree, not a commit or an authorization grant.
 
 A private repository with insufficient permissions is marked `inspection-failed`; it is not treated as public or silently skipped. A snapshot-only scan is marked `uninspected`, not falsely presented as live discovery. The current v0 scan is synchronous, so daily polling requires **an explicitly configured scheduled process** on a local host or existing VPS.
 
