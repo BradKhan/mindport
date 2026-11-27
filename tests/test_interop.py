@@ -124,6 +124,65 @@ class InteropTests(unittest.TestCase):
             self.assertEqual(rows[0]["text"], "Selected")
             self.assertEqual(rows[0]["provider"], "messages")
 
+    def test_hidden_thoughts_and_typed_nontext_do_not_fall_back(self):
+        records = import_messages({"contents": [{"role": "model", "parts": [
+            {"text": "private reasoning", "thought": True},
+            {"text": "visible answer"}]}]})
+        self.assertEqual([r["text"] for r in records], ["visible answer"])
+        claude = [{"chat_messages": [{"sender": "assistant",
+                   "text": "private thinking fallback", "content": [{"type": "thinking", "thinking": "hidden"}]}]}]
+        self.assertEqual(mindport_sources.claude(claude), [])
+        chat = [{"mapping": {"a": {"message": {"author": {"role": "assistant"},
+                 "content": {"content_type": "thoughts", "parts": ["hidden"]}}}}}]
+        self.assertEqual(mindport_sources.chatgpt(chat), [])
+
+    def test_pack_validation_and_metadata_redaction(self):
+        row = {"id": "a", "source": "note", "role": "tool", "text": "not allowed"}
+        with self.assertRaises(ValueError):
+            mindport.validate({"schema": "mindport.context-pack.v1", "items": [row]})
+        row["role"] = "note"
+        with self.assertRaises(ValueError):
+            mindport.validate({"schema": "mindport.context-pack.v1", "items": [row, row]})
+        with TemporaryDirectory() as d:
+            src = Path(d) / "records.jsonl"
+            source = {"source": "note", "role": "note", "text": "approved",
+                      "provider": "sk-abcdefghijklmnopqrstuvwxyz1234",
+                      "timestamp": "password: secret1234"}
+            src.write_text(json.dumps(source))
+            pack = mindport.build_pack(src, "jsonl", [1], False)
+            self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz1234", json.dumps(pack))
+            self.assertNotIn("secret1234", json.dumps(pack))
+            unknown = Path(d) / "other.json"
+            unknown.write_text(json.dumps({"schema": "other.governed-pack.v2", "messages": [
+                {"role": "user", "content": "must not be coerced"}]}))
+            with self.assertRaises(ValueError):
+                mindport_sources.load(unknown, "auto")
+
+    def test_governance_fields_cannot_be_silently_dropped(self):
+        row = {"id": "a", "source": "note", "role": "note", "text": "restricted"}
+        root = {"schema": "mindport.context-pack.v1", "items": [row]}
+        for bad in ({**root, "recipient": "owner"},
+                    {**root, "privacy": {"local_only": "yes"}},
+                    {**root, "items": [{**row, "scope": "owner"}]},
+                    {**root, "items": [{**row, "origin_index": 0}]},
+                    {**root, "items": [{**row, "timestamp": float("inf")}]},
+                    {**root, "items": [{**row, "timestamp": 1e20}]}):
+            with self.assertRaises(ValueError):
+                import_pack(bad)
+            with self.assertRaises(ValueError):
+                to_jsonl(bad)
+        text = {k: v for k, v in row.items() if k != "id"}
+        with self.assertRaises(ValueError):
+            mindport_sources.jsonl(json.dumps({**text, "schema": "governed.v2", "scope": "owner"}))
+        with self.assertRaises(ValueError):
+            import_messages({"schema": "governed.v2", "messages": [{"role": "user", "content": "private"}]})
+        with TemporaryDirectory() as d:
+            path = Path(d) / "governed.json"
+            path.write_text(json.dumps({"schema": "governed.v2", "messages": [{"role": "user", "content": "private"}]}))
+            for fmt in ("auto", "messages", "chatgpt", "claude", "gemini-api"):
+                with self.assertRaises(ValueError):
+                    mindport_sources.load(path, fmt)
+
 
 if __name__ == "__main__":
     unittest.main()

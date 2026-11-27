@@ -29,11 +29,11 @@ Mindport's smallest interoperable object is a file containing **explicitly selec
 
 ## Required fields
 
-`schema` and `items` are required at the root. Each item requires string fields `id`, `source`, `role`, `text`. Supported roles are `user`, `assistant`, and `note`. IDs must be unique within a pack. Other properties are optional for backwards compatibility with first-generation packs.
+`schema` and `items` are required at the root. Each item requires string fields `id`, `source`, `role`, `text`. Supported roles are `user`, `assistant`, and `note`. IDs must be unique within a pack. Only documented optional properties are accepted; unknown root, privacy, item or JSONL fields are rejected rather than silently discarding governance information. Older packs containing just the required fields remain supported. This selected-text format is not a governed record. JSONL intentionally omits pack-level privacy metadata, display IDs and origin positions; do not use it for lossless governed transfer.
 
 ## Provenance
 
-`provider` identifies the adapter used to parse the input, not proof of authenticity. `source_id` and `message_id` preserve identifiers from the source where available; generated fallback identifiers are not authoritative. `timestamp` is carried as published, string or number, without inventing missing dates. `origin_index` is the one-based position in the inspected source list, not a universal conversation order.
+`provider` identifies the adapter used to parse the input, not proof of authenticity. `source_id` and `message_id` preserve identifiers from the source where available; generated fallback identifiers are not authoritative. `timestamp` is carried as published, string or number, without inventing missing dates. Non-finite numeric timestamps and integral numeric timestamps beyond the safe JavaScript integer range are rejected; use strings for exact higher-precision source timestamps. `origin_index` is the one-based position in the inspected source list, not a universal conversation order.
 
 Imported conversations may contain branches or missing parts. File formats change. Unsupported attachments, thinking blocks, tool traffic, and multimedia are not silently synthesized into conversation text.
 

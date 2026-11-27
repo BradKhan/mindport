@@ -5,6 +5,7 @@ API request/response formats are not the same thing as vendor account exports.
 Unsupported tool calls, hidden reasoning and media are never converted to text.
 """
 from __future__ import annotations
+import math
 
 
 def _text(value):
@@ -18,7 +19,7 @@ def _text(value):
             continue
         kind = part.get("type")
         # OpenAI-compatible, Anthropic, and Gemini typed text sections.
-        if kind not in (None, "text", "input_text", "output_text"):
+        if kind not in (None, "text", "input_text", "output_text") or part.get("thought") is True:
             continue
         text = part.get("text")
         if isinstance(text, str):
@@ -75,6 +76,8 @@ def import_messages(data, fmt="messages"):
     {conversations: [{id, title, messages: [...]}]}.
     Google Gemini API: {contents: [{role: user|model, parts: [{text: ...}]}]}.
     """
+    if isinstance(data, dict) and "schema" in data:
+        raise ValueError("Declared schema requires its specific adapter")
     if fmt == "gemini-api":
         if not isinstance(data, dict) or not isinstance(data.get("contents"), list):
             raise ValueError("Gemini API requires a contents array")
@@ -107,24 +110,64 @@ def import_messages(data, fmt="messages"):
     raise ValueError("No recognized messages, input, contents, or conversations array")
 
 
-def import_pack(data):
+TEXT_FIELDS = {"source", "role", "text", "provider", "source_id", "message_id", "timestamp"}
+PACK_FIELDS = TEXT_FIELDS | {"id", "origin_index"}
+PRIVACY_FIELDS = {"local_only", "personal_redaction", "secret_redaction", "explicit_selection"}
+
+
+def validate_text_record(item, *, pack=False):
+    fields = PACK_FIELDS if pack else TEXT_FIELDS
+    required = ("id", "source", "role", "text") if pack else ("source", "role", "text")
+    if (not isinstance(item, dict)
+        or any(not isinstance(item.get(key), str) for key in required)
+        or item["role"] not in ("user", "assistant", "note")):
+        raise ValueError("Invalid text record; requires source, role, text and pack id where applicable")
+    if set(item) - fields:
+        raise ValueError("Unsupported text record fields; use the declared schema's adapter")
+    if any(key in item and not isinstance(item[key], str) for key in ("provider", "source_id", "message_id")):
+        raise ValueError("Invalid text record provenance")
+    if "timestamp" in item:
+        value = item["timestamp"]
+        if (type(value) not in (str, int, float)
+            or (type(value) is float and (not math.isfinite(value) or (value.is_integer() and abs(value) > 9007199254740991)))
+            or (type(value) is int and abs(value) > 9007199254740991)):
+            raise ValueError("Invalid text record timestamp")
+    if pack and "origin_index" in item:
+        index = item["origin_index"]
+        if (type(index) not in (int, float) or not 1 <= index <= 9007199254740991
+            or (type(index) is float and not index.is_integer())):
+            raise ValueError("Invalid pack origin_index")
+    return item
+
+
+def validate_pack(data):
+    """Validate the limited v1 contract; never strip unknown authority fields."""
     if not isinstance(data, dict) or data.get("schema") != "mindport.context-pack.v1":
         raise ValueError("Expected Mindport context-pack v1")
+    if set(data) - {"schema", "privacy", "items"}:
+        raise ValueError("Unsupported context pack fields; use a compatible adapter")
+    if "privacy" in data:
+        privacy = data["privacy"]
+        if not isinstance(privacy, dict) or set(privacy) - PRIVACY_FIELDS:
+            raise ValueError("Invalid or unsupported context pack privacy metadata")
+        for key, value in privacy.items():
+            if type(value) is not (str if key == "secret_redaction" else bool):
+                raise ValueError("Invalid context pack privacy metadata")
     items = data.get("items")
     if not isinstance(items, list):
         raise ValueError("Pack must contain items")
-    result = []
     ids = set()
-    for index, item in enumerate(items, 1):
-        if (not isinstance(item, dict)
-            or any(not isinstance(item.get(key), str) for key in ("id", "source", "role", "text"))
-            or item["role"] not in ("user", "assistant", "note")):
-            raise ValueError(f"Invalid pack item {index}")
+    for item in items:
+        validate_text_record(item, pack=True)
         if item["id"] in ids:
             raise ValueError("Duplicate pack item IDs")
         ids.add(item["id"])
-        if any(key in item and not isinstance(item[key], str) for key in ("provider", "source_id", "message_id")):
-            raise ValueError(f"Invalid provenance in pack item {index}")
+    return items
+
+
+def import_pack(data):
+    result = []
+    for item in validate_pack(data):
         row = _record(
             item["source"], item["role"], item["text"],
             item.get("provider") or "mindport",
@@ -142,14 +185,8 @@ def to_jsonl(pack):
     Carries provenance. It is not a provider-native memory-injection command.
     """
     import json
-    if not isinstance(pack, dict) or pack.get("schema") != "mindport.context-pack.v1":
-        raise ValueError("Not a Mindport v1 context pack")
     lines = []
-    for index, item in enumerate(pack.get("items", []), 1):
-        if (not isinstance(item, dict)
-            or any(not isinstance(item.get(key), str) for key in ("source", "role", "text"))
-            or item["role"] not in ("user", "assistant", "note")):
-            raise ValueError(f"Invalid item {index}")
+    for index, item in enumerate(validate_pack(pack), 1):
         row = {key: item[key] for key in
                ("source", "role", "text", "provider", "source_id", "message_id", "timestamp")
                if key in item}

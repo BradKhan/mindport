@@ -71,3 +71,36 @@ test("plain TXT and NDJSON work without a provider export format", () => {
   assert.equal(records.length, 1);
   assert.equal(records[0].provider, "local-agent");
 });
+
+test("hidden thinking, malformed packs and unknown schemas fail safely", () => {
+  const records = Core.parseFile("gemini.json", JSON.stringify({contents: [{role:"model", parts:[
+    {text:"hidden", thought:true}, {text:"visible"}
+  ]}]}));
+  assert.deepEqual(records.map(x=>x.text), ["visible"]);
+  assert.deepEqual(Core.claude([{chat_messages:[{sender:"assistant",text:"private fallback",
+    content:[{type:"thinking",thinking:"hidden"}]}]}]), []);
+  assert.deepEqual(Core.chatgpt([{mapping:{a:{message:{author:{role:"assistant"},
+    content:{content_type:"thoughts",parts:["hidden"]}}}}}]), []);
+  const item = {id:"a",source:"note",role:"note",text:"value"};
+  assert.throws(()=>Core.mindportPack({schema:"mindport.context-pack.v1",items:[item,item]}), /duplicate/);
+  assert.throws(()=>Core.parseFile("other.json",JSON.stringify({schema:"other.governed-pack.v2",
+    messages:[{role:"user",content:"must not be coerced"}]})), /Mindport context pack/);
+  const pack = Core.pack([{provider:"sk-abcdefghijklmnopqrstuvwxyz1234",source:"note",source_id:"n",
+    message_id:"m",role:"note",edited:"approved",timestamp:"password: secret1234",selected:true}],false);
+  assert.doesNotMatch(JSON.stringify(pack), /sk-abcdefghijklmnopqrstuvwxyz1234|secret1234/);
+});
+
+test("governance fields cannot be silently discarded in text interchange", () => {
+  const item = {id:"a",source:"note",role:"note",text:"restricted"};
+  const root = {schema:"mindport.context-pack.v1",items:[item]};
+  for (const bad of [{...root,recipient:"owner"}, {...root,privacy:{local_only:"yes"}},
+      {...root,items:[{...item,scope:"owner"}]}, {...root,items:[{...item,origin_index:0}]},
+      {...root,items:[{...item,timestamp:Infinity}]},
+      {...root,items:[{...item,timestamp:1e20}]}]) {
+    assert.throws(()=>Core.mindportPack(bad));
+    assert.throws(()=>Core.toJSONL(bad));
+  }
+  const {id,...row}=item;
+  assert.throws(()=>Core.jsonl(JSON.stringify({...row,schema:"governed.v2",scope:"owner"})),/Unsupported/);
+  assert.throws(()=>Core.messageInterchange({schema:"governed.v2",messages:[{role:"user",content:"private"}]}),/Declared schema/);
+});

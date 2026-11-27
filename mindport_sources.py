@@ -58,7 +58,7 @@ def chatgpt(data):
             if role not in ("user", "assistant"):
                 continue
             body = msg.get("content")
-            if not isinstance(body, dict):
+            if not isinstance(body, dict) or body.get("content_type") not in (None, "text", "multimodal_text"):
                 continue
             text = _text_parts(body.get("parts"))
             if not text:
@@ -94,7 +94,7 @@ def claude(data):
                      if isinstance(block, dict) and block.get("type") == "text"
                      and isinstance(block.get("text"), str)] if isinstance(blocks, list) else []
             text = "\n".join(typed).strip()
-            if not text:
+            if not text and not isinstance(blocks, list):
                 plain = msg.get("text")
                 text = plain.strip() if isinstance(plain, str) else ""
                 if "This block is not supported on your current device yet" in text:
@@ -115,11 +115,10 @@ def jsonl(raw):
             row = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSONL at line {line_no}: {exc.msg}") from exc
-        if (not isinstance(row, dict)
-            or row.get("role") not in ("user", "assistant", "note")
-            or not isinstance(row.get("text"), str)
-            or not isinstance(row.get("source"), str)):
-            raise ValueError(f"JSONL line {line_no} requires source, role, text")
+        try:
+            mindport_interop.validate_text_record(row)
+        except ValueError as exc:
+            raise ValueError(f"JSONL line {line_no}: {exc}") from exc
         if row["text"].strip():
             result.append(_record(row["source"], row["role"], row["text"].strip(),
                                   row.get("provider") if isinstance(row.get("provider"), str) else "jsonl",
@@ -173,7 +172,7 @@ def load(path: Path, kind: str):
             kind = "jsonl"
         else:
             data = json.loads(raw)
-            if isinstance(data, dict) and data.get("schema") == "mindport.context-pack.v1":
+            if isinstance(data, dict) and "schema" in data:
                 return mindport_interop.import_pack(data)
             if isinstance(data, dict) and any(
                 isinstance(data.get(key), list)
@@ -195,6 +194,8 @@ def load(path: Path, kind: str):
     if kind == "jsonl":
         return jsonl(raw)
     data = json.loads(raw)
+    if isinstance(data, dict) and "schema" in data and kind != "pack":
+        raise ValueError("Declared schema requires its specific adapter")
     if kind == "chatgpt":
         return chatgpt(data)
     if kind == "claude":
