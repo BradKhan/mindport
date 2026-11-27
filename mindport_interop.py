@@ -18,7 +18,7 @@ def _text(value):
             continue
         kind = part.get("type")
         # OpenAI-compatible, Anthropic, and Gemini typed text sections.
-        if kind not in (None, "text", "input_text", "output_text"):
+        if kind not in (None, "text", "input_text", "output_text") or part.get("thought") is True:
             continue
         text = part.get("text")
         if isinstance(text, str):
@@ -107,13 +107,13 @@ def import_messages(data, fmt="messages"):
     raise ValueError("No recognized messages, input, contents, or conversations array")
 
 
-def import_pack(data):
+def validate_pack(data):
+    """Validate text-pack fields before reading, selecting or converting."""
     if not isinstance(data, dict) or data.get("schema") != "mindport.context-pack.v1":
         raise ValueError("Expected Mindport context-pack v1")
     items = data.get("items")
     if not isinstance(items, list):
         raise ValueError("Pack must contain items")
-    result = []
     ids = set()
     for index, item in enumerate(items, 1):
         if (not isinstance(item, dict)
@@ -125,6 +125,14 @@ def import_pack(data):
         ids.add(item["id"])
         if any(key in item and not isinstance(item[key], str) for key in ("provider", "source_id", "message_id")):
             raise ValueError(f"Invalid provenance in pack item {index}")
+        if "timestamp" in item and (type(item["timestamp"]) not in (str, int, float)):
+            raise ValueError(f"Invalid timestamp in pack item {index}")
+    return items
+
+
+def import_pack(data):
+    result = []
+    for item in validate_pack(data):
         row = _record(
             item["source"], item["role"], item["text"],
             item.get("provider") or "mindport",
@@ -142,10 +150,8 @@ def to_jsonl(pack):
     Carries provenance. It is not a provider-native memory-injection command.
     """
     import json
-    if not isinstance(pack, dict) or pack.get("schema") != "mindport.context-pack.v1":
-        raise ValueError("Not a Mindport v1 context pack")
     lines = []
-    for index, item in enumerate(pack.get("items", []), 1):
+    for index, item in enumerate(validate_pack(pack), 1):
         if (not isinstance(item, dict)
             or any(not isinstance(item.get(key), str) for key in ("source", "role", "text"))
             or item["role"] not in ("user", "assistant", "note")):
