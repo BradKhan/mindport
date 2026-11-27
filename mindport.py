@@ -61,7 +61,7 @@ def build_pack(path: Path, kind: str, indexes: list[int], personal: bool):
             if "timestamp" in item:
                 timestamp = item["timestamp"]
                 # Dates must not carry a credential disguised as provenance.
-                entry["timestamp"] = redact(timestamp, personal) if isinstance(timestamp, str) else timestamp
+                entry["timestamp"] = redact(timestamp, False) if isinstance(timestamp, str) else timestamp
             chosen.append(entry)
     pack = {"schema": "mindport.context-pack.v1",
             "privacy": {"local_only": True, "personal_redaction": personal,
