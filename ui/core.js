@@ -82,9 +82,7 @@
       try { e = JSON.parse(line); } catch (_) {
         throw new Error("Invalid JSONL on line " + (index + 1));
       }
-      if (!e || !["user", "assistant", "note"].includes(e.role) ||
-          typeof e.text !== "string" || typeof e.source !== "string")
-        throw new Error("JSONL line " + (index + 1) + " requires source, role and text.");
+      validateTextRecord(e, false);
       return e.text.trim()
         ? [normalized(typeof e.provider === "string" ? e.provider : "jsonl", e.source, e.role, e.text.trim(),
                       e.source_id || e.source, e.message_id || "line-" + (index + 1), e.timestamp)]
@@ -123,6 +121,7 @@
       return readMessages(data, "API message array", "api-message-array", "messages");
     if (!data || typeof data !== "object")
       throw new Error("Expected an API-shaped message array or object.");
+    if (Object.hasOwn(data, "schema")) throw new Error("Declared schema requires its specific adapter.");
     if (Array.isArray(data.contents))
       return readMessages(data.contents, data.title || "Gemini API conversation",
         data.id || "gemini-api", "gemini-api");
@@ -142,18 +141,44 @@
     }
     throw new Error("Unrecognized message interchange structure.");
   }
+  const TEXT_FIELDS = ["source", "role", "text", "provider", "source_id", "message_id", "timestamp"];
+  const PACK_FIELDS = [...TEXT_FIELDS, "id", "origin_index"];
+  function validateTextRecord(item, pack) {
+    const required = pack ? ["id", "source", "role", "text"] : ["source", "role", "text"];
+    if (!item || typeof item !== "object" || Array.isArray(item)
+        || required.some(k => typeof item[k] !== "string")
+        || !["user", "assistant", "note"].includes(item.role))
+      throw new Error("Invalid text record; requires source, role, text and pack id where applicable.");
+    if (Object.keys(item).some(k => !(pack ? PACK_FIELDS : TEXT_FIELDS).includes(k)))
+      throw new Error("Unsupported text record fields; use the declared schema's adapter.");
+    if (["provider", "source_id", "message_id"].some(k => Object.hasOwn(item, k) && typeof item[k] !== "string"))
+      throw new Error("Invalid text record provenance.");
+    if (Object.hasOwn(item, "timestamp") && !(typeof item.timestamp === "string"
+        || (typeof item.timestamp === "number" && Number.isFinite(item.timestamp)
+            && (!Number.isInteger(item.timestamp) || Number.isSafeInteger(item.timestamp)))))
+      throw new Error("Invalid text record timestamp.");
+    if (pack && Object.hasOwn(item, "origin_index")
+        && (!Number.isSafeInteger(item.origin_index) || item.origin_index < 1))
+      throw new Error("Invalid pack origin_index.");
+    return item;
+  }
   function validatePack(pack) {
-    if (!pack || pack.schema !== "mindport.context-pack.v1" || !Array.isArray(pack.items))
+    if (!pack || typeof pack !== "object" || Array.isArray(pack)
+        || pack.schema !== "mindport.context-pack.v1" || !Array.isArray(pack.items))
       throw new Error("Expected a Mindport context pack.");
+    if (Object.keys(pack).some(k => !["schema", "privacy", "items"].includes(k)))
+      throw new Error("Unsupported context pack fields; use a compatible adapter.");
+    if (Object.hasOwn(pack, "privacy")) {
+      const privacy = pack.privacy;
+      if (!privacy || typeof privacy !== "object" || Array.isArray(privacy)
+          || Object.keys(privacy).some(k => !["local_only", "personal_redaction", "secret_redaction", "explicit_selection"].includes(k)
+            || typeof privacy[k] !== (k === "secret_redaction" ? "string" : "boolean")))
+        throw new Error("Invalid or unsupported context pack privacy metadata.");
+    }
     const seen = new Set();
     for (const item of pack.items) {
-      if (!item || ["id", "source", "role", "text"].some(k => typeof item[k] !== "string")
-          || !["user", "assistant", "note"].includes(item.role) || seen.has(item.id))
-        throw new Error("Invalid or duplicate context pack entry.");
-      if (["provider", "source_id", "message_id"].some(k => Object.hasOwn(item, k) && typeof item[k] !== "string"))
-        throw new Error("Invalid context pack provenance.");
-      if (Object.hasOwn(item, "timestamp") && !["string", "number"].includes(typeof item.timestamp))
-        throw new Error("Invalid context pack timestamp.");
+      validateTextRecord(item, true);
+      if (seen.has(item.id)) throw new Error("Invalid or duplicate context pack entry.");
       seen.add(item.id);
     }
     return pack.items;
@@ -230,12 +255,14 @@
         ...(e.timestamp === undefined ? {} : { timestamp: typeof e.timestamp === "string" ? redact(e.timestamp, false) : e.timestamp })
       };
     });
-    return {
+    const result = {
       schema: "mindport.context-pack.v1",
       privacy: { local_only: true, personal_redaction: personal,
                  secret_redaction: "best_effort", explicit_selection: true },
       items
     };
+    validatePack(result);
+    return result;
   }
   return { parseFile, chatgpt, claude, jsonl, mindportPack, messageInterchange, toJSONL, redact, pack, MAX_BYTES };
 });

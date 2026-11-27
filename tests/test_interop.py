@@ -158,6 +158,30 @@ class InteropTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mindport_sources.load(unknown, "auto")
 
+    def test_governance_fields_cannot_be_silently_dropped(self):
+        row = {"id": "a", "source": "note", "role": "note", "text": "restricted"}
+        root = {"schema": "mindport.context-pack.v1", "items": [row]}
+        for bad in ({**root, "recipient": "owner"},
+                    {**root, "privacy": {"local_only": "yes"}},
+                    {**root, "items": [{**row, "scope": "owner"}]},
+                    {**root, "items": [{**row, "origin_index": 0}]},
+                    {**root, "items": [{**row, "timestamp": float("inf")}]}):
+            with self.assertRaises(ValueError):
+                import_pack(bad)
+            with self.assertRaises(ValueError):
+                to_jsonl(bad)
+        text = {k: v for k, v in row.items() if k != "id"}
+        with self.assertRaises(ValueError):
+            mindport_sources.jsonl(json.dumps({**text, "schema": "governed.v2", "scope": "owner"}))
+        with self.assertRaises(ValueError):
+            import_messages({"schema": "governed.v2", "messages": [{"role": "user", "content": "private"}]})
+        with TemporaryDirectory() as d:
+            path = Path(d) / "governed.json"
+            path.write_text(json.dumps({"schema": "governed.v2", "messages": [{"role": "user", "content": "private"}]}))
+            for fmt in ("auto", "messages", "chatgpt", "claude", "gemini-api"):
+                with self.assertRaises(ValueError):
+                    mindport_sources.load(path, fmt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,3 +89,17 @@ test("hidden thinking, malformed packs and unknown schemas fail safely", () => {
     message_id:"m",role:"note",edited:"approved",timestamp:"password: secret1234",selected:true}],false);
   assert.doesNotMatch(JSON.stringify(pack), /sk-abcdefghijklmnopqrstuvwxyz1234|secret1234/);
 });
+
+test("governance fields cannot be silently discarded in text interchange", () => {
+  const item = {id:"a",source:"note",role:"note",text:"restricted"};
+  const root = {schema:"mindport.context-pack.v1",items:[item]};
+  for (const bad of [{...root,recipient:"owner"}, {...root,privacy:{local_only:"yes"}},
+      {...root,items:[{...item,scope:"owner"}]}, {...root,items:[{...item,origin_index:0}]},
+      {...root,items:[{...item,timestamp:Infinity}]}]) {
+    assert.throws(()=>Core.mindportPack(bad));
+    assert.throws(()=>Core.toJSONL(bad));
+  }
+  const {id,...row}=item;
+  assert.throws(()=>Core.jsonl(JSON.stringify({...row,schema:"governed.v2",scope:"owner"})),/Unsupported/);
+  assert.throws(()=>Core.messageInterchange({schema:"governed.v2",messages:[{role:"user",content:"private"}]}),/Declared schema/);
+});
