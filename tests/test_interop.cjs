@@ -71,3 +71,21 @@ test("plain TXT and NDJSON work without a provider export format", () => {
   assert.equal(records.length, 1);
   assert.equal(records[0].provider, "local-agent");
 });
+
+test("hidden thinking, malformed packs and unknown schemas fail safely", () => {
+  const records = Core.parseFile("gemini.json", JSON.stringify({contents: [{role:"model", parts:[
+    {text:"hidden", thought:true}, {text:"visible"}
+  ]}]}));
+  assert.deepEqual(records.map(x=>x.text), ["visible"]);
+  assert.deepEqual(Core.claude([{chat_messages:[{sender:"assistant",text:"private fallback",
+    content:[{type:"thinking",thinking:"hidden"}]}]}]), []);
+  assert.deepEqual(Core.chatgpt([{mapping:{a:{message:{author:{role:"assistant"},
+    content:{content_type:"thoughts",parts:["hidden"]}}}}}]), []);
+  const item = {id:"a",source:"note",role:"note",text:"value"};
+  assert.throws(()=>Core.mindportPack({schema:"mindport.context-pack.v1",items:[item,item]}), /duplicate/);
+  assert.throws(()=>Core.parseFile("other.json",JSON.stringify({schema:"other.governed-pack.v2",
+    messages:[{role:"user",content:"must not be coerced"}]})), /Mindport context pack/);
+  const pack = Core.pack([{provider:"sk-abcdefghijklmnopqrstuvwxyz1234",source:"note",source_id:"n",
+    message_id:"m",role:"note",edited:"approved",timestamp:"password: secret1234",selected:true}],false);
+  assert.doesNotMatch(JSON.stringify(pack), /sk-abcdefghijklmnopqrstuvwxyz1234|secret1234/);
+});
