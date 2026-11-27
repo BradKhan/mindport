@@ -43,7 +43,8 @@
       });
       for (const { id, n } of nodes) {
         const m = n?.message, role = m?.author?.role;
-        if (!["user", "assistant"].includes(role) || !Array.isArray(m?.content?.parts)) continue;
+        if (!["user", "assistant"].includes(role) || !Array.isArray(m?.content?.parts)
+            || ![undefined, null, "text", "multimodal_text"].includes(m.content.content_type)) continue;
         const text = m.content.parts.filter(v => typeof v === "string").join("\n").trim();
         if (text) out.push(normalized("chatgpt", name, role, text, cid,
                                      m.id || id, m.create_time));
@@ -65,7 +66,7 @@
         const blocks = Array.isArray(m.content) ? m.content
           .filter(b => b && b.type === "text" && typeof b.text === "string").map(b => b.text) : [];
         let text = blocks.join("\n").trim();
-        if (!text) text = typeof m.text === "string" ? m.text.trim() : "";
+        if (!text && !Array.isArray(m.content)) text = typeof m.text === "string" ? m.text.trim() : "";
         if (text.includes("This block is not supported on your current device yet"))
           text = blocks.join("\n").trim();
         if (text) out.push(normalized("claude", name, role, text, cid,
@@ -96,7 +97,7 @@
     if (typeof value === "string") return value.trim();
     if (!Array.isArray(value)) return "";
     return value.filter(v => v && typeof v === "object" &&
-      [undefined, "text", "input_text", "output_text"].includes(v.type) &&
+      [undefined, null, "text", "input_text", "output_text"].includes(v.type) && v.thought !== true &&
       typeof v.text === "string").map(v => v.text).join("\n").trim();
   }
   function readMessages(items, source, sourceId, provider) {
@@ -141,10 +142,24 @@
     }
     throw new Error("Unrecognized message interchange structure.");
   }
-  function toJSONL(pack) {
+  function validatePack(pack) {
     if (!pack || pack.schema !== "mindport.context-pack.v1" || !Array.isArray(pack.items))
       throw new Error("Expected a Mindport context pack.");
-    return pack.items.map((item, i) => {
+    const seen = new Set();
+    for (const item of pack.items) {
+      if (!item || ["id", "source", "role", "text"].some(k => typeof item[k] !== "string")
+          || !["user", "assistant", "note"].includes(item.role) || seen.has(item.id))
+        throw new Error("Invalid or duplicate context pack entry.");
+      if (["provider", "source_id", "message_id"].some(k => Object.hasOwn(item, k) && typeof item[k] !== "string"))
+        throw new Error("Invalid context pack provenance.");
+      if (Object.hasOwn(item, "timestamp") && !["string", "number"].includes(typeof item.timestamp))
+        throw new Error("Invalid context pack timestamp.");
+      seen.add(item.id);
+    }
+    return pack.items;
+  }
+  function toJSONL(pack) {
+    return validatePack(pack).map((item, i) => {
       if (!item || ["source", "role", "text"].some(key => typeof item[key] !== "string")
           || !["user", "assistant", "note"].includes(item.role))
         throw new Error("Invalid entry " + (i + 1));
@@ -156,9 +171,7 @@
     }).join("\n") + (pack.items.length ? "\n" : "");
   }
   function mindportPack(data) {
-    if (data?.schema !== "mindport.context-pack.v1" || !Array.isArray(data.items))
-      throw new Error("Invalid Mindport context pack.");
-    return data.items.map((item, index) => {
+    return validatePack(data).map((item, index) => {
       if (!item || ["source", "role", "text", "id"].some(k => typeof item[k] !== "string"))
         throw new Error("Invalid context pack entry " + (index + 1));
       if (!["user", "assistant", "note"].includes(item.role))
@@ -176,7 +189,7 @@
     if (!/\.json$/i.test(filename)) throw new Error("Choose a .json, .jsonl, .ndjson, .md or .txt file.");
     let data;
     try { data = JSON.parse(raw); } catch (_) { throw new Error("Invalid JSON file."); }
-    if (data?.schema === "mindport.context-pack.v1") return mindportPack(data);
+    if (data && typeof data === "object" && Object.hasOwn(data, "schema")) return mindportPack(data);
     if (Array.isArray(data)) {
       if (data.some(c => c && typeof c.mapping === "object" && c.mapping)) return chatgpt(data);
       if (data.some(c => c && Array.isArray(c.chat_messages))) return claude(data);
@@ -211,10 +224,10 @@
         role: e.role,
         text: redact(e.edited, personal),
         origin_index: e.origin_index || index + 1,
-        provider: e.provider,
+        provider: redact(e.provider, personal),
         source_id: redact(e.source_id, personal),
         message_id: redact(e.message_id, personal),
-        ...(e.timestamp === undefined ? {} : { timestamp: e.timestamp })
+        ...(e.timestamp === undefined ? {} : { timestamp: typeof e.timestamp === "string" ? redact(e.timestamp, personal) : e.timestamp })
       };
     });
     return {
